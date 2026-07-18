@@ -154,6 +154,9 @@ final class GameOverlayView: NSView {
         if let cursor = equipmentIconCursor {
             regions.append(Self.cursorIconRect(at: cursor))
         }
+        if let layout = speechBubbleLayout {
+            regions.append(layout.boundingRect)
+        }
         return regions
     }
 
@@ -161,6 +164,35 @@ final class GameOverlayView: NSView {
         super.draw(dirtyRect)
         drawDetectionRanges()
         drawEquipmentGhost()
+        drawSpeechBubble()
+    }
+
+    /// Teemo's frame is footed at his position, so his head sits well up inside it. The tail is
+    /// parked just clear of the cap rather than floating off above him.
+    private static let speechAnchorHeight: CGFloat = 112
+
+    private var speechBubbleLayout: SpeechBubbleLayout? {
+        // No margin, unlike the rings: the bubble is clamped to whichever screen draws it, so a
+        // margin would let two screens each draw their own clamped copy near a shared edge.
+        guard let speech = snapshot.state.speech,
+              speech.isVisible(at: snapshot.now),
+              contains(speech.anchor)
+        else { return nil }
+        let anchor = local(speech.anchor)
+        // Only a bottom tail reaches up past Teemo's feet to his head; a side tail is already
+        // level with him, pointing off the screen edge he left by.
+        let lift = speech.tail == .bottom ? Self.speechAnchorHeight : Self.teemoSize * 0.3
+        return SpeechBubbleLayout(
+            text: speech.text,
+            anchor: CGPoint(x: anchor.x, y: anchor.y + lift),
+            tail: speech.tail,
+            bounds: bounds
+        )
+    }
+
+    private func drawSpeechBubble() {
+        guard let speech = snapshot.state.speech, let layout = speechBubbleLayout else { return }
+        layout.draw(alpha: CGFloat(speech.opacity(at: snapshot.now)))
     }
 
     private func local(_ point: GamePoint) -> CGPoint {

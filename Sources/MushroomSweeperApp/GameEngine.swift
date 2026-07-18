@@ -17,6 +17,9 @@ final class GameEngine {
         var expiresAt: TimeInterval
     }
 
+    /// Teemo talks on roughly half his legs: constant chatter turns into noise on a desktop.
+    private static let movingChatterChance = 0.55
+
     private let cursorService: CursorSuppressionService
     private let overlays: OverlayCoordinator
     private var state = GameState()
@@ -84,6 +87,7 @@ final class GameEngine {
         let previousCursor = cursor
         cursor = Self.point(NSEvent.mouseLocation)
         state.lens.refresh(at: now)
+        state.refreshSpeech(at: now)
         destroyEffects.removeAll { $0.expiresAt <= now }
         if state.removeVanishedMushrooms(at: now) { publishStatus() }
         if state.teemo == nil, now >= spawnDeadline { spawnTeemo() }
@@ -101,6 +105,8 @@ final class GameEngine {
             && destroyEffects.isEmpty
             && state.selectedWardID == nil
             && !state.lens.isActive(at: now)
+            // A bubble fades, and a line can outlive Teemo, so it needs frames of its own.
+            && state.speech?.isVisible(at: now) != true
     }
 
     private func spawnTeemo() {
@@ -133,6 +139,7 @@ final class GameEngine {
             startedAt: Self.now,
             duration: TeemoMotion.duration(from: start, to: points[0])
         )
+        state.say(.spawn, at: Self.now, from: SpeechOrigin(anchor: start))
         publishStatus()
     }
 
@@ -150,6 +157,13 @@ final class GameEngine {
             teemoRun = run
             teemo.isCasting = false
             state.teemo = teemo
+            // A fresh leg is the natural place for a line: either Teemo is heading off, or he
+            // has more ground to cover and might chat about it.
+            if run.index >= run.points.count {
+                state.say(.exit, at: now, from: SpeechOrigin(anchor: planted))
+            } else if Double.random(in: 0...1) < Self.movingChatterChance {
+                state.say(.moving, at: now, from: SpeechOrigin(anchor: planted))
+            }
             return
         }
 
@@ -161,6 +175,7 @@ final class GameEngine {
         guard progress >= 1 else { return }
 
         guard run.index < run.points.count else {
+            state.lastExit = Self.exitOrigin(of: target)
             state.teemo = nil
             teemoRun = nil
             spawnDeadline = now + .random(in: 120...300)
@@ -169,6 +184,7 @@ final class GameEngine {
         }
 
         _ = state.plantMushroom(at: target, now: now)
+        state.say(.plantMushroom, at: now, from: SpeechOrigin(anchor: target))
         run.castEndsAt = now + TeemoMotion.castDuration
         teemoRun = run
         teemo.isCasting = true
@@ -186,10 +202,31 @@ final class GameEngine {
         return GamePoint(x: point.x + 300, y: point.y)
     }
 
+    /// `exitTarget` deliberately overshoots past the screen so Teemo walks fully out of frame.
+    /// A bubble anchored out there would never be drawn, so it is pulled back to the edge he
+    /// crossed, and its tail is turned to point after him rather than down at empty desktop.
+    private static func exitOrigin(of point: GamePoint) -> SpeechOrigin {
+        let host = NSScreen.screens.min {
+            abs($0.frame.midY - point.y) < abs($1.frame.midY - point.y)
+        }
+        guard let frame = host?.frame else { return SpeechOrigin(anchor: point) }
+        // Just inside the edge: the anchor has to be on screen for the bubble to be drawn at all.
+        let inset: CGFloat = 6
+        let leftwards = point.x < frame.midX
+        return SpeechOrigin(
+            anchor: GamePoint(
+                x: leftwards ? frame.minX + inset : frame.maxX - inset,
+                y: min(max(point.y, frame.minY + inset), frame.maxY - inset)
+            ),
+            tail: leftwards ? .left : .right
+        )
+    }
+
     private func triggerMushroomIfNeeded(at now: TimeInterval) {
         guard let mushroom = state.triggeredMushroom(cursor: cursor, now: now) else { return }
         if cursorService.suppressForTwoSeconds() {
             state.retireMushroom(mushroom.id, at: now)
+            state.say(.mushroomTriggered, at: now, from: state.speechOrigin(fallback: mushroom.position))
             onStatusChanged?("버섯 발동! 실제 커서가 2초간 정지합니다")
         }
     }
@@ -230,6 +267,7 @@ final class GameEngine {
                 state.teemo?.isStunned = true
                 state.teemo?.isCasting = false
                 teemoRun = nil
+                state.say(.stunned, at: now, from: SpeechOrigin(anchor: teemo.position))
                 onStatusChanged?("뿅! 티모가 기절했습니다 ㅋㅋ")
                 DispatchQueue.main.asyncAfter(deadline: .now() + TeemoMotion.stunDuration) { [weak self] in
                     guard let self, var teemo = self.state.teemo, teemo.isStunned else { return }

@@ -156,8 +156,62 @@ public struct GameState: Sendable {
     public var mushrooms: [MushroomEntity] = []
     public var wards: [ControlWardEntity] = []
     public var selectedWardID: UUID?
+    public var speech: SpeechBubble?
+    /// The edge Teemo was last seen leaving by. His mushrooms outlive his visit by minutes, so
+    /// when one goes off he is usually gone — the gloating line belongs where he walked out,
+    /// pointing after him off the side of the screen.
+    public var lastExit: SpeechOrigin?
+    private var voice = TeemoVoice()
 
     public init() {}
+
+    /// Where a line Teemo speaks should come from: himself if he is still around, otherwise the
+    /// edge he left by, and only failing both the fallback the caller supplies.
+    public func speechOrigin(fallback: GamePoint) -> SpeechOrigin {
+        if let teemo { return SpeechOrigin(anchor: teemo.position, tail: .bottom) }
+        if let lastExit { return lastExit }
+        return SpeechOrigin(anchor: fallback, tail: .bottom)
+    }
+
+    /// Starts a line for `cue`. A line already on screen is only interrupted by something at
+    /// least as important, so idle chatter never talks over a mushroom going off.
+    @discardableResult
+    public mutating func say<G: RandomNumberGenerator>(
+        _ cue: SpeechCue,
+        at now: TimeInterval,
+        from origin: SpeechOrigin,
+        using generator: inout G
+    ) -> Bool {
+        if let current = speech, current.isVisible(at: now), cue.priority < current.cue.priority { return false }
+        let text = voice.line(for: cue, using: &generator)
+        guard !text.isEmpty else { return false }
+        speech = SpeechBubble(
+            text: text,
+            cue: cue,
+            startedAt: now,
+            duration: TeemoSpeech.duration(for: text),
+            anchor: origin.anchor,
+            tail: origin.tail
+        )
+        return true
+    }
+
+    @discardableResult
+    public mutating func say(_ cue: SpeechCue, at now: TimeInterval, from origin: SpeechOrigin) -> Bool {
+        var generator = SystemRandomNumberGenerator()
+        return say(cue, at: now, from: origin, using: &generator)
+    }
+
+    /// Keeps the tail on Teemo while he walks, and clears the bubble once its line is done.
+    public mutating func refreshSpeech(at now: TimeInterval) {
+        guard let current = speech else { return }
+        guard current.isVisible(at: now) else { speech = nil; return }
+        // He is back under the bubble, so a tail left pointing off screen must come back down.
+        if let teemo {
+            speech?.anchor = teemo.position
+            speech?.tail = .bottom
+        }
+    }
 
     @discardableResult
     public mutating func plantMushroom(at point: GamePoint, now: TimeInterval, minimumSpacing: Double = 72) -> Bool {
