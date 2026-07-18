@@ -1,0 +1,30 @@
+.build/
+.swiftpm/
+.DS_Store
+
+# Local agent/runtime state (may contain prompts, paths, and session metadata)
+.omc/
+.omx/
+.claude/settings.local.json
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.mobileprovision
+
+# Xcode/macOS local output
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.dSYM/
+
+# Logs and temporary captures
+*.log
+*.trace
+*.profraw
+*.profdata
+*.png~
