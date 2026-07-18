@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = cursorService.install(promptForPermission: false)
         _ = observationService.install()
 
-        AssetSceneView.preload([
+        AssetLibrary.preload([
             "teemo_moving", "teemo_stunned", "teemo_mushroom",
             "vision_ward_spawned", "vision_ward_destroy"
         ])
