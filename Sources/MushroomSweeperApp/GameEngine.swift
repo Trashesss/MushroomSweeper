@@ -232,9 +232,20 @@ final class GameEngine {
                 teemoRun = nil
                 onStatusChanged?("뿅! 티모가 기절했습니다 ㅋㅋ")
                 DispatchQueue.main.asyncAfter(deadline: .now() + TeemoMotion.stunDuration) { [weak self] in
-                    guard let self else { return }
-                    self.state.teemo = nil
-                    self.spawnDeadline = Self.now + .random(in: 120...300)
+                    guard let self, var teemo = self.state.teemo, teemo.isStunned else { return }
+                    // Walk off rather than blink out. An empty point list makes `advanceTeemo`
+                    // head straight for the exit target, the same retreat he takes once every
+                    // mushroom is planted, and that path clears him and re-arms the spawn timer.
+                    teemo.isStunned = false
+                    self.state.teemo = teemo
+                    let from = teemo.position
+                    self.teemoRun = TeemoRun(
+                        points: [],
+                        index: 0,
+                        from: from,
+                        startedAt: Self.now,
+                        duration: TeemoMotion.duration(from: from, to: self.exitTarget(from: from))
+                    )
                     self.publish()
                 }
             }

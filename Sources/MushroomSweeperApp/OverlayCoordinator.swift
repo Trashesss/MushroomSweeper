@@ -82,23 +82,39 @@ final class GameOverlayView: NSView {
     private static let wardRadius: CGFloat = 180
     private static let wardLineWidth: CGFloat = 4
 
+    /// Characters read as standing on the desktop plane; a planted mushroom is something the
+    /// player looks down on. Each tilt gets one layer, so both framings survive the merge.
+    private static let standingTilt: CGFloat = 30 * .pi / 180
+    private static let overheadTilt: CGFloat = 62 * .pi / 180
+
+    /// Teemo is a singleton in the model rather than an identified entity.
+    private static let teemoMovingKey = "teemo-moving"
+    private static let teemoStunnedKey = "teemo-stunned"
+    private static func wardKey(_ id: UUID) -> String { "ward-\(id)" }
+    private static func destroyKey(_ id: UUID) -> String { "destroy-\(id)" }
+    private static func mushroomKey(_ id: UUID) -> String { "mushroom-\(id)" }
+
     private let screenFrame: CGRect
     private var snapshot = GameRenderSnapshot(state: GameState(), cursor: .init(x: 0, y: 0), now: 0)
     private var drawnLastFrame: [CGRect] = []
-    private var teemoView: AssetSceneView?
-    private var teemoResource: String?
-    private var wardViews: [UUID: AssetSceneView] = [:]
-    private var destroyViews: [UUID: AssetSceneView] = [:]
-    private var mushroomViews: [UUID: AssetSceneView] = [:]
+    private let overheadLayer: EntityLayer
+    private let standingLayer: EntityLayer
+    private var wasStunned = false
     private let controlWardImage = Bundle.module.url(forResource: "ControlWard", withExtension: "png").flatMap(NSImage.init(contentsOf:))
     private let oracleLensImage = Bundle.module.url(forResource: "OracleLens", withExtension: "png").flatMap(NSImage.init(contentsOf:))
     private let hammerImage = Bundle.module.url(forResource: "Hammer", withExtension: "png").flatMap(NSImage.init(contentsOf:))
 
     init(frame: CGRect, screenFrame: CGRect) {
         self.screenFrame = screenFrame
+        let bounds = CGRect(origin: .zero, size: frame.size)
+        overheadLayer = EntityLayer(frame: bounds, tilt: Self.overheadTilt)
+        standingLayer = EntityLayer(frame: bounds, tilt: Self.standingTilt)
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
+        // Mushrooms sit on the desktop plane, so they draw beneath anything standing on it.
+        addSubview(overheadLayer)
+        addSubview(standingLayer)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -106,10 +122,14 @@ final class GameOverlayView: NSView {
 
     func render(_ snapshot: GameRenderSnapshot) {
         self.snapshot = snapshot
-        reconcileTeemo()
+        // Teemo, wards and destroy effects share the standing layer, so their keys are collected
+        // and swept together; sweeping per kind would drop the other kinds' entities.
+        var standingKeys: Set<String> = []
+        reconcileTeemo(into: &standingKeys)
+        reconcileWards(into: &standingKeys)
+        reconcileDestroyEffects(into: &standingKeys)
+        standingLayer.retain(only: standingKeys)
         reconcileMushrooms()
-        reconcileWards()
-        reconcileDestroyEffects()
         invalidateDrawnRegions()
     }
 
@@ -153,20 +173,14 @@ final class GameOverlayView: NSView {
 
     private func reconcileMushrooms() {
         let visible = snapshot.state.mushrooms.filter { contains($0.position, margin: Self.mushroomSize) }
-        let visibleIDs = Set(visible.map(\.id))
-        for (id, view) in mushroomViews where !visibleIDs.contains(id) { view.removeFromSuperview(); mushroomViews[id] = nil }
+        overheadLayer.retain(only: Set(visible.map { Self.mushroomKey($0.id) }))
         for mushroom in visible {
-            let view = mushroomViews[mushroom.id] ?? {
-                let created = AssetSceneView(resource: "teemo_mushroom", frame: .zero)
-                mushroomViews[mushroom.id] = created; addSubview(created); return created
-            }()
-            let p = local(mushroom.position)
-            let size = Self.mushroomSize
+            guard let entity = overheadLayer.entity(Self.mushroomKey(mushroom.id), resource: "teemo_mushroom") else { continue }
             // Centred, not footed like the standing models: the overhead cap is the hitbox.
-            view.setFrameIfMoved(CGRect(x: p.x - size / 2, y: p.y - size / 2, width: size, height: size))
+            entity.place(center: local(mushroom.position), size: Self.mushroomSize, in: overheadLayer)
             // Hidden rather than removed: a mushroom the lens re-reveals must not replay `Spawn`.
-            view.isHidden = !snapshot.state.isMushroomRevealed(mushroom, cursor: snapshot.cursor, now: snapshot.now)
-            view.alphaValue = Self.mushroomAlpha(mushroom, now: snapshot.now)
+            entity.isHidden = !snapshot.state.isMushroomRevealed(mushroom, cursor: snapshot.cursor, now: snapshot.now)
+            entity.opacity = Self.mushroomAlpha(mushroom, now: snapshot.now)
         }
     }
 
@@ -254,53 +268,72 @@ final class GameOverlayView: NSView {
         )
     }
 
-    private func reconcileTeemo() {
+    /// Moving and stunned are separate models, so a hammer hit means swapping between them.
+    ///
+    /// Both stay resident and only their visibility is toggled: building either one costs
+    /// 200-360ms of main-thread work, which would land exactly on the hit and consume a third of
+    /// the 0.93s stun window, blanking Teemo until it finished.
+    private func reconcileTeemo(into keys: inout Set<String>) {
+        keys.insert(Self.teemoMovingKey)
+        keys.insert(Self.teemoStunnedKey)
+        let moving = standingLayer.entity(Self.teemoMovingKey, resource: "teemo_moving")
+        let stunned = standingLayer.entity(Self.teemoStunnedKey, resource: "teemo_stunned")
+
         guard let teemo = snapshot.state.teemo, contains(teemo.position, margin: Self.teemoSize) else {
-            teemoView?.removeFromSuperview(); teemoView = nil; teemoResource = nil
+            for model in [moving, stunned] {
+                model?.isHidden = true
+                model?.setAnimationPaused(true)
+            }
+            wasStunned = false
             return
         }
-        let resource = teemo.isStunned ? "teemo_stunned" : "teemo_moving"
-        if teemoView == nil || teemoResource != resource {
-            teemoView?.removeFromSuperview()
-            teemoView = AssetSceneView(resource: resource, frame: .zero)
-            teemoResource = resource
-            addSubview(teemoView!)
-        }
-        let p = local(teemo.position)
+
+        let shown = teemo.isStunned ? stunned : moving
+        let hidden = teemo.isStunned ? moving : stunned
+        hidden?.isHidden = true
+        hidden?.setAnimationPaused(true)
+
+        guard let entity = shown else { return }
         let size = Self.teemoSize
-        teemoView?.setFrameIfMoved(CGRect(x: p.x - size / 2, y: p.y - size * 0.23, width: size, height: size))
-        teemoView?.setHeading(teemo.headingRadians)
+        let p = local(teemo.position)
+        // Position before revealing, so a model built this frame never shows at the scene origin.
+        // The old frame was footed at `p.y - size * 0.23`, putting the model centre 0.27 above it.
+        entity.place(center: CGPoint(x: p.x, y: p.y + size * 0.27), size: size, in: standingLayer)
+        entity.isHidden = false
+        entity.setAnimationPaused(false)
+        // The stun clip has been looping unseen, so start it from the top on the hit itself.
+        if teemo.isStunned, !wasStunned { entity.replayCurrentAnimation() }
+        wasStunned = teemo.isStunned
+
+        entity.setHeading(teemo.headingRadians)
         if !teemo.isStunned {
-            teemoView?.setAnimation(teemo.isCasting ? "Spell4_0" : "Run_Base", repeats: !teemo.isCasting)
+            entity.setAnimation(teemo.isCasting ? "Spell4_0" : "Run_Base", repeats: !teemo.isCasting)
         }
     }
 
-    private func reconcileWards() {
+    private func reconcileWards(into keys: inout Set<String>) {
         let visible = snapshot.state.wards.filter { contains($0.position, margin: Self.wardSize.height) }
-        let visibleIDs = Set(visible.map(\.id))
-        for (id, view) in wardViews where !visibleIDs.contains(id) { view.removeFromSuperview(); wardViews[id] = nil }
         for ward in visible {
-            let view = wardViews[ward.id] ?? {
-                let created = AssetSceneView(resource: "vision_ward_spawned", frame: .zero)
-                wardViews[ward.id] = created; addSubview(created); return created
-            }()
+            let key = Self.wardKey(ward.id)
+            guard let entity = standingLayer.entity(key, resource: "vision_ward_spawned") else { continue }
+            keys.insert(key)
             let p = local(ward.position)
-            let size = Self.wardSize
-            view.setFrameIfMoved(CGRect(x: p.x - size.width / 2, y: p.y - size.height * 0.3, width: size.width, height: size.height))
+            let size = Self.wardSize.height
+            // The old frame was footed at `p.y - size * 0.3`, putting the centre 0.2 above it.
+            entity.place(center: CGPoint(x: p.x, y: p.y + size * 0.2), size: size, in: standingLayer)
+            entity.isHidden = false
         }
     }
 
-    private func reconcileDestroyEffects() {
-        let activeIDs = Set(snapshot.destroyedWards.map(\.id))
-        for (id, view) in destroyViews where !activeIDs.contains(id) { view.removeFromSuperview(); destroyViews[id] = nil }
+    private func reconcileDestroyEffects(into keys: inout Set<String>) {
         for effect in snapshot.destroyedWards where contains(effect.position, margin: Self.wardSize.height) {
-            let view = destroyViews[effect.id] ?? {
-                let created = AssetSceneView(resource: "vision_ward_destroy", frame: .zero)
-                destroyViews[effect.id] = created; addSubview(created); return created
-            }()
+            let key = Self.destroyKey(effect.id)
+            guard let entity = standingLayer.entity(key, resource: "vision_ward_destroy") else { continue }
+            keys.insert(key)
             let p = local(effect.position)
             let size = Self.wardSize.height
-            view.setFrameIfMoved(CGRect(x: p.x - size / 2, y: p.y - size * 0.3, width: size, height: size))
+            entity.place(center: CGPoint(x: p.x, y: p.y + size * 0.2), size: size, in: standingLayer)
+            entity.isHidden = false
         }
     }
 }

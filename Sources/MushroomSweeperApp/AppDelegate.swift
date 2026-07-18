@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        NSApp.applicationIconImage = Self.teemoIcon(size: 512)
         let overlays = OverlayCoordinator()
         overlayCoordinator = overlays
         overlays.show()
@@ -24,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = cursorService.install(promptForPermission: false)
         _ = observationService.install()
 
-        AssetSceneView.preload([
+        AssetLibrary.preload([
             "teemo_moving", "teemo_stunned", "teemo_mushroom",
             "vision_ward_spawned", "vision_ward_destroy"
         ])
@@ -46,7 +47,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func configureStatusMenu() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.title = "🍄"
+        item.button?.image = Self.teemoIcon(size: 19)
+        item.button?.imagePosition = .imageOnly
+        item.button?.toolTip = "티모네 버섯농장 망치기"
         let menu = NSMenu(title: "MushroomSweeper")
         let title = NSMenuItem(title: "티모네 버섯농장 망치기", action: nil, keyEquivalent: "")
         title.isEnabled = false
@@ -89,6 +92,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
         statusItem = item
+    }
+
+    private static func teemoIcon(size: CGFloat) -> NSImage? {
+        guard let url = Bundle.module.url(forResource: "TeemoAppIcon", withExtension: "png"),
+              let source = NSImage(contentsOf: url) else { return nil }
+
+        let canvas = NSImage(size: NSSize(width: size, height: size))
+        canvas.lockFocus()
+        defer { canvas.unlockFocus() }
+
+        NSGraphicsContext.current?.imageInterpolation = .high
+        let padding = size * 0.04
+        let available = size - padding * 2
+        let sourceSize = source.size
+        let scale = min(available / sourceSize.width, available / sourceSize.height)
+        let drawSize = NSSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
+        let destination = NSRect(
+            x: (size - drawSize.width) / 2,
+            y: (size - drawSize.height) / 2,
+            width: drawSize.width,
+            height: drawSize.height
+        )
+        source.draw(in: destination, from: .zero, operation: .sourceOver, fraction: 1)
+        return canvas
     }
 
     private func addEquipment(_ equipment: Equipment, key: String, menu: NSMenu) {
