@@ -13,5 +13,10 @@ let package = Package(
             name: "MushroomSweeperCallbackCore",
             linkerSettings: [.linkedFramework("ApplicationServices")]
         ),
+        .testTarget(
+            name: "MushroomSweeperCoreTests",
+            dependencies: ["MushroomSweeperCore", "MushroomSweeperCallbackCore"],
+            linkerSettings: [.linkedFramework("ApplicationServices")]
+        ),
     ]
 )
